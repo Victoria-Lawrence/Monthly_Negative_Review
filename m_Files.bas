@@ -2,495 +2,668 @@ Attribute VB_Name = "m_Files"
 Option Explicit
 
 '===============================================================================
-' MODULE: m_Files
+' MODULE: m_Main
 '
 ' PURPOSE:
-'   Handles file and workbook operations for the AutoClose Reserve Review.
+'   Main controller for the AutoClose Negative Reserve Review.
 '
-' RESPONSIBILITIES:
+'   This is the ONLY procedure that needs to be run manually:
 '
-'   - Find Excel files containing "AUTOCLOSE" in the filename
-'   - Ignore Excel temporary files beginning with "~$"
-'   - Support:
-'         .xlsx
-'         .xlsm
-'         .xlsb
-'         .xls
-'   - Open AutoClose workbooks
-'   - Recognize workbooks that are already open
-'   - Check whether required worksheets exist
-'   - Return filenames from full file paths
+'       ReviewAutoCloseFiles
 '
-' EXAMPLES THAT WILL BE INCLUDED:
+'   Other modules:
+'       m_Files
+'       m_Reserves
+'       m_Headers
+'       m_Format
 '
-'   AUS_AUTOCLOSE.xlsx
-'   BAS_AUTOCLOSE.xlsx
-'   BHVH_AUTOCLOSE.xlsx
-'   HTPN DME Autoclose 2026_10.xlsx
-'   HTPN WOM by FC Autoclose 2026_10.xlsx
-'   Llano Autoclose 2026_10.xlsx
+' PROCESS:
+'   1. Ask user to select folder containing AutoClose files.
+'   2. Get only AutoClose Excel files from that folder.
+'   3. Open each AutoClose workbook.
+'   4. Review newest-month reserves for negative values.
+'   5. Format/highlight negative reserves.
+'   6. Autofit the Reserves Comparison sheet.
+'   7. Return workbook to Executive Summary.
+'   8. Save workbook and leave it OPEN for review.
 '
-' EXAMPLES THAT WILL NOT BE INCLUDED:
-'
-'   AUS_AR052.xlsx
-'   AUS_MRA052.xlsx
-'   AUS_VA004.xlsx
-'   HTPN_MRA_LAB_10_2026.xlsx
-'   HTPN_MRA52_All_Other_10_2026.xlsx
-'   MRA52_Balance_Totals.xlsx
-'
+'   The reviewed workbooks are ARE saved and left open for review
 '===============================================================================
 
 
-'===============================================================================
-' GET AUTOCLOSE FILES
-'
-' Called by:
-'   m_Main
-'
-' Returns:
-'   A Collection containing the full path of every valid AutoClose Excel
-'   workbook found directly inside the selected folder.
-'
-' NOTE:
-'   This does NOT search subfolders.
-'===============================================================================
+Public Sub ReviewAutoCloseFiles()
 
-Public Function GetAutoCloseFiles( _
-    ByVal folderPath As String) As Collection
+    Dim folderPath As String
+    Dim autoCloseFiles As Collection
+    Dim filePath As Variant
 
-    Dim fileList As Collection
+    Dim reviewWorkbook As Workbook
 
-    Dim fileName As String
-    Dim fullPath As String
+    Dim openedWorkbookCount As Long
+    Dim reviewedWorkbookCount As Long
+    Dim negativeReserveCount As Long
+    Dim workbookNegativeCount As Long
+    Dim savedCount As Long
 
-    Set fileList = New Collection
+    Dim skippedFiles As String
+    Dim errorFiles As String
+    Dim saveErrors As String
+    Dim saveErrorText As String
 
+    Dim savedScreenUpdating As Boolean
+    Dim savedDisplayAlerts As Boolean
+    Dim savedEnableEvents As Boolean
+    Dim savedAskToUpdateLinks As Boolean
+    Dim savedStatusBar As Variant
 
-    'Make sure the supplied folder path has a trailing
-    'path separator.
+    '---------------------------------------------------------------------------
+    ' 1. Select folder
+    '---------------------------------------------------------------------------
+
+    folderPath = SelectAutoCloseFolder()
 
     If Len(folderPath) = 0 Then
 
-        Set GetAutoCloseFiles = fileList
-        Exit Function
+        MsgBox _
+            "No folder was selected." & vbCrLf & vbCrLf & _
+            "The AutoClose reserve review was canceled.", _
+            vbInformation, _
+            "AutoClose Reserve Review"
+
+        Exit Sub
 
     End If
 
 
-    If Right$(folderPath, 1) <> _
+    '---------------------------------------------------------------------------
+    ' 2. Get AUTOCLOSE files only
+    '
+    ' This function will live in m_Files.
+    '---------------------------------------------------------------------------
+
+    Set autoCloseFiles = GetAutoCloseFiles(folderPath)
+
+    If autoCloseFiles Is Nothing Then
+
+        MsgBox _
+            "The list of AutoClose files could not be created.", _
+            vbExclamation, _
+            "AutoClose Reserve Review"
+
+        Exit Sub
+
+    End If
+
+
+    If autoCloseFiles.Count = 0 Then
+
+        MsgBox _
+            "No AutoClose Excel files were found in:" & _
+            vbCrLf & vbCrLf & _
+            folderPath & _
+            vbCrLf & vbCrLf & _
+            "Only Excel files containing 'AUTOCLOSE' in the " & _
+            "filename are included.", _
+            vbInformation, _
+            "AutoClose Reserve Review"
+
+        Exit Sub
+
+    End If
+
+
+    '---------------------------------------------------------------------------
+    ' 3. Save current Excel application settings
+    '---------------------------------------------------------------------------
+
+    savedScreenUpdating = Application.ScreenUpdating
+    savedDisplayAlerts = Application.DisplayAlerts
+    savedEnableEvents = Application.EnableEvents
+    savedAskToUpdateLinks = Application.AskToUpdateLinks
+    savedStatusBar = Application.StatusBar
+
+
+    On Error GoTo MainErrorHandler
+
+
+    '---------------------------------------------------------------------------
+    ' 4. Temporarily change Excel settings
+    '---------------------------------------------------------------------------
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    Application.EnableEvents = False
+    Application.AskToUpdateLinks = False
+
+
+    '---------------------------------------------------------------------------
+    ' 5. Process each AutoClose workbook
+    '---------------------------------------------------------------------------
+
+    For Each filePath In autoCloseFiles
+
+        Set reviewWorkbook = Nothing
+        workbookNegativeCount = 0
+
+        'Do not accidentally process the workbook
+        'containing this VBA project.
+
+        If StrComp( _
+            CStr(filePath), _
+            ThisWorkbook.FullName, _
+            vbTextCompare) <> 0 Then
+
+
+            Application.StatusBar = _
+                "Reviewing AutoClose file: " & _
+                GetFileNameFromPath(CStr(filePath))
+
+
+            '-------------------------------------------------------------------
+            ' Open the workbook.
+            '
+            ' OpenAutoCloseWorkbook will live in m_Files.
+            '-------------------------------------------------------------------
+
+            Set reviewWorkbook = _
+                OpenAutoCloseWorkbook(CStr(filePath))
+
+
+            If reviewWorkbook Is Nothing Then
+
+                errorFiles = AddFileToMessage( _
+                    errorFiles, _
+                    GetFileNameFromPath(CStr(filePath)) & _
+                    " - could not be opened.")
+
+                GoTo ContinueToNextWorkbook
+
+            End If
+
+
+            openedWorkbookCount = _
+                openedWorkbookCount + 1
+
+
+            '-------------------------------------------------------------------
+            ' Use workbook-level error handling from this point forward.
+            '
+            ' If one AutoClose workbook has a problem, we want to record it
+            ' and continue with the remaining files rather than stopping the
+            ' entire review.
+            '-------------------------------------------------------------------
+
+            On Error GoTo WorkbookErrorHandler
+
+
+            '-------------------------------------------------------------------
+            ' Confirm the required comparison sheet exists.
+            '
+            ' WorksheetExists will live in m_Files.
+            '-------------------------------------------------------------------
+
+            If Not WorksheetExists( _
+                "2 - Reserves Comparison", _
+                reviewWorkbook) Then
+
+                skippedFiles = AddFileToMessage( _
+                    skippedFiles, _
+                    reviewWorkbook.Name & _
+                    " - missing '2 - Reserves Comparison'.")
+
+                GoTo FinishCurrentWorkbook
+
+            End If
+            
+'-------------------------------------------------------------------
+' Update the facility name on 2 - Reserves Comparison
+' using the AutoClose filename.
+'-------------------------------------------------------------------
+
+UpdateFacilityName reviewWorkbook
+
+            '-------------------------------------------------------------------
+            ' Review newest-month reserves.
+            '
+            ' ReviewReservesComparison will live in m_Reserves.
+            '
+            ' It will return the number of negative reserve CELLS found
+            ' in this workbook.
+            '-------------------------------------------------------------------
+
+
+
+            workbookNegativeCount = _
+                ReviewReservesComparison(reviewWorkbook)
+
+
+            negativeReserveCount = _
+                negativeReserveCount + _
+                workbookNegativeCount
+
+
+            reviewedWorkbookCount = _
+                reviewedWorkbookCount + 1
+
+
+'12.8.26 - VL - AutoSave of Files per request from JHodges
+FinishCurrentWorkbook:
+
+            '-------------------------------------------------------------------
+            ' Return the workbook to Executive Summary.
+            '
+            ' PrepareWorkbookForReview will live in m_Format.
+            '-------------------------------------------------------------------
+
+            PrepareWorkbookForReview reviewWorkbook
+
+
+            '-------------------------------------------------------------------
+            ' Save the reviewed workbook but leave it OPEN for review.
+            '
+            ' Saved AFTER Executive Summary is activated so the file
+            ' reopens on that sheet later.
+            '-------------------------------------------------------------------
+
+            If SaveReviewedWorkbook(reviewWorkbook, saveErrorText) Then
+                savedCount = savedCount + 1
+            Else
+                errorFiles = AddFileToMessage(errorFiles, saveErrorText)
+            End If
+
+
+            'Restore normal error handling before processing
+            'the next workbook.
+
+            On Error GoTo MainErrorHandler
+
+        End If
+
+
+ContinueToNextWorkbook:
+
+        Set reviewWorkbook = Nothing
+
+    Next filePath
+
+
+    '---------------------------------------------------------------------------
+    ' 6. Restore Excel settings
+    '---------------------------------------------------------------------------
+
+CleanExit:
+
+    Application.StatusBar = savedStatusBar
+    Application.ScreenUpdating = savedScreenUpdating
+    Application.DisplayAlerts = savedDisplayAlerts
+    Application.EnableEvents = savedEnableEvents
+    Application.AskToUpdateLinks = savedAskToUpdateLinks
+
+
+    '---------------------------------------------------------------------------
+    ' 7. Show final review summary
+    '---------------------------------------------------------------------------
+
+    ShowAutoCloseReviewSummary _
+        openedWorkbookCount, _
+        reviewedWorkbookCount, _
+        negativeReserveCount, _
+        skippedFiles, _
+        errorFiles
+
+    Exit Sub
+
+
+'===============================================================================
+' WORKBOOK ERROR HANDLER
+'
+' A problem with one AutoClose workbook should NOT prevent the remaining
+' AutoClose files from being reviewed.
+'===============================================================================
+
+WorkbookErrorHandler:
+
+    errorFiles = AddFileToMessage( _
+        errorFiles, _
+        GetFileNameFromPath(CStr(filePath)) & _
+        " - Error " & _
+        Err.Number & _
+        ": " & _
+        Err.Description)
+
+    Err.Clear
+
+
+    On Error Resume Next
+
+    If Not reviewWorkbook Is Nothing Then
+
+        PrepareWorkbookForReview reviewWorkbook
+
+    End If
+
+    On Error GoTo MainErrorHandler
+
+
+    Resume ContinueToNextWorkbook
+
+
+'===============================================================================
+' MAIN ERROR HANDLER
+'
+' Used for an unexpected error that prevents the overall process
+' from continuing.
+'===============================================================================
+
+MainErrorHandler:
+
+    Dim mainErrorNumber As Long
+    Dim mainErrorDescription As String
+
+    mainErrorNumber = Err.Number
+    mainErrorDescription = Err.Description
+
+
+    'Always restore Excel settings before displaying the error.
+
+    Application.StatusBar = savedStatusBar
+    Application.ScreenUpdating = savedScreenUpdating
+    Application.DisplayAlerts = savedDisplayAlerts
+    Application.EnableEvents = savedEnableEvents
+    Application.AskToUpdateLinks = savedAskToUpdateLinks
+
+
+    MsgBox _
+        "The AutoClose reserve review stopped because of an " & _
+        "unexpected error." & _
+        vbCrLf & vbCrLf & _
+        "Error " & mainErrorNumber & ":" & _
+        vbCrLf & _
+        mainErrorDescription, _
+        vbExclamation, _
+        "AutoClose Reserve Review"
+
+End Sub
+
+
+'===============================================================================
+' SELECT AUTOCLOSE FOLDER
+'===============================================================================
+
+Private Function SelectAutoCloseFolder() As String
+
+    Dim folderPicker As FileDialog
+    Dim selectedPath As String
+
+    Set folderPicker = _
+        Application.FileDialog(msoFileDialogFolderPicker)
+
+
+    With folderPicker
+
+        .Title = _
+            "Select the folder containing the AutoClose files"
+
+        .AllowMultiSelect = False
+
+
+        If .Show <> -1 Then
+            Exit Function
+        End If
+
+
+        selectedPath = .SelectedItems(1)
+
+    End With
+
+
+    'Make sure the folder path ends with the proper
+    'Windows path separator.
+
+    If Right$(selectedPath, 1) <> _
         Application.PathSeparator Then
 
-        folderPath = _
-            folderPath & _
+        selectedPath = _
+            selectedPath & _
             Application.PathSeparator
 
     End If
 
 
-    '---------------------------------------------------------------------------
-    ' Look through the files directly inside the selected folder.
-    '---------------------------------------------------------------------------
-
-    fileName = Dir$(folderPath & "*.*")
-
-
-    Do While Len(fileName) > 0
-
-        If IsAutoCloseExcelFile(fileName) Then
-
-            fullPath = _
-                folderPath & _
-                fileName
-
-
-            'Do not allow the workbook containing this macro
-            'to be accidentally added to the review list.
-
-            If StrComp( _
-                fullPath, _
-                ThisWorkbook.FullName, _
-                vbTextCompare) <> 0 Then
-
-                fileList.Add fullPath
-
-            End If
-
-        End If
-
-
-        fileName = Dir$
-
-    Loop
-
-
-    Set GetAutoCloseFiles = fileList
+    SelectAutoCloseFolder = selectedPath
 
 End Function
 
 
 '===============================================================================
-' IS AUTOCLOSE EXCEL FILE
-'
-' Determines whether a filename should be processed.
-'
-' A file must:
-'
-'   1. NOT be an Excel temporary file beginning with "~$"
-'
-'   2. Contain "AUTOCLOSE" somewhere in the filename
-'      Case does not matter.
-'
-'   3. Have a supported Excel extension.
-'
-' This gives us one filter that works for both the HB and PB naming styles.
+' ADD FILE TO SUMMARY MESSAGE
 '===============================================================================
 
-Private Function IsAutoCloseExcelFile( _
-    ByVal fileName As String) As Boolean
+Private Function AddFileToMessage( _
+    ByVal existingMessage As String, _
+    ByVal newMessage As String) As String
 
-    Dim extensionPosition As Long
-    Dim fileExtension As String
+    If Len(existingMessage) > 0 Then
 
-
-    '---------------------------------------------------------------------------
-    ' Reject blank filenames.
-    '---------------------------------------------------------------------------
-
-    If Len(Trim$(fileName)) = 0 Then
-        Exit Function
-    End If
-
-
-    '---------------------------------------------------------------------------
-    ' Reject Excel temporary/lock files.
-    '
-    ' Example:
-    '
-    '   ~$AUS_AUTOCLOSE.xlsx
-    '---------------------------------------------------------------------------
-
-    If Left$(fileName, 2) = "~$" Then
-        Exit Function
-    End If
-
-
-    '---------------------------------------------------------------------------
-    ' The filename MUST contain AUTOCLOSE.
-    '
-    ' vbTextCompare makes this case-insensitive, so all of these match:
-    '
-    '   AUTOCLOSE
-    '   Autoclose
-    '   AutoClose
-    '   autoclose
-    '---------------------------------------------------------------------------
-
-    If InStr( _
-        1, _
-        fileName, _
-        "AUTOCLOSE", _
-        vbTextCompare) = 0 Then
-
-        Exit Function
+        existingMessage = _
+            existingMessage & vbCrLf
 
     End If
 
 
-    '---------------------------------------------------------------------------
-    ' Find the file extension.
-    '---------------------------------------------------------------------------
-
-    extensionPosition = _
-        InStrRev(fileName, ".")
-
-
-    If extensionPosition = 0 Then
-        Exit Function
-    End If
-
-
-    fileExtension = _
-        LCase$(Mid$( _
-            fileName, _
-            extensionPosition + 1))
-
-
-    '---------------------------------------------------------------------------
-    ' Only allow actual Excel workbook formats.
-    '---------------------------------------------------------------------------
-
-    Select Case fileExtension
-
-        Case "xlsx", _
-             "xlsm", _
-             "xlsb", _
-             "xls"
-
-            IsAutoCloseExcelFile = True
-
-        Case Else
-
-            IsAutoCloseExcelFile = False
-
-    End Select
+    AddFileToMessage = _
+        existingMessage & _
+        ChrW(8226) & _
+        " " & _
+        newMessage
 
 End Function
 
 
 '===============================================================================
-' OPEN AUTOCLOSE WORKBOOK
-'
-' Called by:
-'   m_Main
-'
-' First checks whether the workbook is already open.
-'
-' If the workbook is already open:
-'   Returns that Workbook object.
-'
-' If the workbook is not open:
-'   Opens it and returns the Workbook object.
-'
-' IMPORTANT:
-'   This routine does NOT save or close the workbook.
+' FINAL SUMMARY
 '===============================================================================
 
-Public Function OpenAutoCloseWorkbook( _
-    ByVal fullPath As String) As Workbook
+Private Sub ShowAutoCloseReviewSummary( _
+    ByVal openedWorkbookCount As Long, _
+    ByVal reviewedWorkbookCount As Long, _
+    ByVal negativeReserveCount As Long, _
+    ByVal skippedFiles As String, _
+    ByVal errorFiles As String)
 
-    Dim targetWorkbook As Workbook
-
-
-    '---------------------------------------------------------------------------
-    ' First determine whether this workbook is already open.
-    '---------------------------------------------------------------------------
-
-    Set targetWorkbook = _
-        GetOpenWorkbookByPath(fullPath)
+    Dim messageText As String
 
 
-    If Not targetWorkbook Is Nothing Then
+    messageText = _
+        "AutoClose reserve review is complete." & _
+        vbCrLf & vbCrLf & _
+        "AutoClose workbooks opened: " & _
+        openedWorkbookCount & _
+        vbCrLf & _
+        "AutoClose workbooks reviewed: " & _
+        reviewedWorkbookCount & _
+        vbCrLf & _
+        "Negative newest-month reserve cells highlighted: " & _
+        negativeReserveCount & _
+        vbCrLf & vbCrLf & _
+        "The reviewed workbooks have been left open " & _
+        "on '1 - Executive Summary'." & _
+        vbCrLf & _
+        "The workbooks have NOT been automatically saved."
 
-        Set OpenAutoCloseWorkbook = _
-            targetWorkbook
 
-        Exit Function
+    If Len(skippedFiles) > 0 Then
+
+        messageText = _
+            messageText & _
+            vbCrLf & vbCrLf & _
+            "SKIPPED:" & _
+            vbCrLf & _
+            skippedFiles
 
     End If
 
 
-    '---------------------------------------------------------------------------
-    ' Otherwise open the workbook.
-    '
-    ' UpdateLinks = 0
-    '   Prevents Excel from updating external workbook links.
-    '
-    ' ReadOnly = False
-    '   We want the workbook editable because we are applying highlighting.
-    '
-    ' IgnoreReadOnlyRecommended = True
-    '   Prevents a Read-Only Recommended prompt from interrupting processing.
-    '
-    ' Notify = False
-    '   Prevents notification prompts for unavailable files.
-    '
-    ' AddToMru = False
-    '   Does not add every AutoClose workbook to Excel's recent-file list.
-    '---------------------------------------------------------------------------
+    If Len(errorFiles) > 0 Then
 
-    On Error Resume Next
+        messageText = _
+            messageText & _
+            vbCrLf & vbCrLf & _
+            "ERRORS:" & _
+            vbCrLf & _
+            errorFiles
+
+    End If
 
 
-    Set targetWorkbook = _
-        Application.Workbooks.Open( _
-            fileName:=fullPath, _
-            UpdateLinks:=0, _
-            ReadOnly:=False, _
-            IgnoreReadOnlyRecommended:=True, _
-            Notify:=False, _
-            AddToMru:=False)
+    MsgBox _
+        messageText, _
+        vbInformation, _
+        "AutoClose Reserve Review"
 
-
-    On Error GoTo 0
-
-
-    Set OpenAutoCloseWorkbook = _
-        targetWorkbook
-
-End Function
-
+End Sub
 
 '===============================================================================
-' GET OPEN WORKBOOK BY FULL PATH
+' GET FACILITY NAME FROM AUTOCLOSE FILE
 '
-' Determines whether a workbook is already open.
+' Extracts everything appearing before the word AUTOCLOSE.
 '
-' Full paths are compared rather than workbook names because two different
-' folders could technically contain workbooks with identical names.
+' Examples:
+'
+'   THHBP Autoclose 2026_10.xlsx
+'       -> THHBP
+'
+'   HTPN WOM by FC Autoclose 2026_10.xlsx
+'       -> HTPN WOM by FC
+'
+'   AUS_AUTOCLOSE.xlsx
+'       -> AUS
+'
+'   BHVH_AUTOCLOSE.xlsx
+'       -> BHVH
+'
+' Underscores immediately before AUTOCLOSE are cleaned up.
 '===============================================================================
 
-Private Function GetOpenWorkbookByPath( _
-    ByVal fullPath As String) As Workbook
+Public Function GetFacilityNameFromAutoCloseFile( _
+    ByVal targetWorkbook As Workbook) As String
 
-    Dim candidateWorkbook As Workbook
-    Dim candidatePath As String
-
-
-    For Each candidateWorkbook In _
-        Application.Workbooks
-
-
-        candidatePath = vbNullString
-
-
-        On Error Resume Next
-
-        candidatePath = _
-            candidateWorkbook.FullName
-
-        On Error GoTo 0
-
-
-        If Len(candidatePath) > 0 Then
-
-            If StrComp( _
-                candidatePath, _
-                fullPath, _
-                vbTextCompare) = 0 Then
-
-                Set GetOpenWorkbookByPath = _
-                    candidateWorkbook
-
-                Exit Function
-
-            End If
-
-        End If
-
-    Next candidateWorkbook
-
-End Function
-
-
-'===============================================================================
-' WORKSHEET EXISTS
-'
-' Called by:
-'   m_Main
-'   Other AutoClose modules as needed
-'
-' Example:
-'
-'   If WorksheetExists( _
-'           "2 - Reserves Comparison", _
-'           reviewWorkbook) Then
-'
-'       ...
-'
-'   End If
-'===============================================================================
-
-Public Function WorksheetExists( _
-    ByVal worksheetName As String, _
-    ByVal targetWorkbook As Workbook) As Boolean
-
-    Dim testSheet As Worksheet
-
+    Dim fileName As String
+    Dim autoClosePosition As Long
+    Dim facilityName As String
 
     If targetWorkbook Is Nothing Then
         Exit Function
     End If
 
+    fileName = targetWorkbook.Name
 
-    On Error Resume Next
+    autoClosePosition = InStr( _
+        1, _
+        fileName, _
+        "AUTOCLOSE", _
+        vbTextCompare)
 
-
-    Set testSheet = _
-        targetWorkbook.Worksheets(worksheetName)
-
-
-    On Error GoTo 0
-
-
-    WorksheetExists = _
-        Not testSheet Is Nothing
-
-End Function
-
-
-'===============================================================================
-' GET FILE NAME FROM PATH
-'
-' Called by:
-'   m_Main
-'
-' Example:
-'
-'   Input:
-'       K:\Some Folder\AUS_AUTOCLOSE.xlsx
-'
-'   Returns:
-'       AUS_AUTOCLOSE.xlsx
-'===============================================================================
-
-Public Function GetFileNameFromPath( _
-    ByVal fullPath As String) As String
-
-    Dim separatorPosition As Long
-
-
-    If Len(fullPath) = 0 Then
+    If autoClosePosition = 0 Then
         Exit Function
     End If
 
+    facilityName = Left$( _
+        fileName, _
+        autoClosePosition - 1)
 
-    '---------------------------------------------------------------------------
-    ' First try the application's normal path separator.
-    '---------------------------------------------------------------------------
+    facilityName = Trim$(facilityName)
 
-    separatorPosition = _
-        InStrRev( _
-            fullPath, _
-            Application.PathSeparator)
+    'Clean up underscores used as filename separators.
+    Do While Right$(facilityName, 1) = "_"
+        facilityName = Left$( _
+            facilityName, _
+            Len(facilityName) - 1)
 
+        facilityName = Trim$(facilityName)
+    Loop
 
-    '---------------------------------------------------------------------------
-    ' Extra protection for Windows-style paths.
-    '---------------------------------------------------------------------------
-
-    If separatorPosition = 0 Then
-
-        separatorPosition = _
-            InStrRev(fullPath, "\")
-
-    End If
-
-
-    '---------------------------------------------------------------------------
-    ' Extra protection if a forward slash appears in a path.
-    '---------------------------------------------------------------------------
-
-    If separatorPosition = 0 Then
-
-        separatorPosition = _
-            InStrRev(fullPath, "/")
-
-    End If
-
-
-    If separatorPosition > 0 Then
-
-        GetFileNameFromPath = _
-            Mid$( _
-                fullPath, _
-                separatorPosition + 1)
-
-    Else
-
-        GetFileNameFromPath = fullPath
-
-    End If
+    GetFacilityNameFromAutoCloseFile = facilityName
 
 End Function
+'===============================================================================
+' CLOSE ALL OPEN AUTOCLOSE WORKBOOKS
+'
+' PURPOSE:
+'   Useful during testing.
+'
+'   Closes every currently open workbook whose filename contains AUTOCLOSE.
+'
+'   - Does NOT close this macro workbook
+'   - Does NOT affect unrelated open Excel workbooks
+'   - Does NOT save changes
+'
+' WARNING:
+'   Any unsaved changes in the AutoClose workbooks will be discarded.
+'===============================================================================
 
+Public Sub CloseAllAutoCloseFiles()
+
+    Dim wb As Workbook
+    Dim i As Long
+    Dim closedCount As Long
+
+    Dim originalDisplayAlerts As Boolean
+
+    originalDisplayAlerts = Application.DisplayAlerts
+
+    On Error GoTo ErrorHandler
+
+    Application.DisplayAlerts = False
+
+    'Work backwards because the Workbooks collection
+    'changes each time a workbook is closed.
+    For i = Application.Workbooks.Count To 1 Step -1
+
+        Set wb = Application.Workbooks(i)
+
+        'Never close the workbook containing this macro.
+        If Not wb Is ThisWorkbook Then
+
+            'Only close AutoClose workbooks.
+            If InStr( _
+                1, _
+                wb.Name, _
+                "AUTOCLOSE", _
+                vbTextCompare) > 0 Then
+
+                wb.Close SaveChanges:=False
+
+                closedCount = closedCount + 1
+
+            End If
+
+        End If
+
+    Next i
+
+    Application.DisplayAlerts = originalDisplayAlerts
+
+    MsgBox _
+        closedCount & _
+        " AutoClose workbook(s) closed." & _
+        vbCrLf & vbCrLf & _
+        "Changes were NOT saved.", _
+        vbInformation, _
+        "AutoClose Testing"
+
+    Exit Sub
+
+
+ErrorHandler:
+
+    Application.DisplayAlerts = originalDisplayAlerts
+
+    MsgBox _
+        "There was a problem closing the AutoClose files." & _
+        vbCrLf & vbCrLf & _
+        "Error " & Err.Number & ": " & Err.Description, _
+        vbExclamation, _
+        "AutoClose Testing"
+
+End Sub
