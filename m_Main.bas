@@ -25,9 +25,9 @@ Option Explicit
 '   5. Format/highlight negative reserves.
 '   6. Autofit the Reserves Comparison sheet.
 '   7. Return workbook to Executive Summary.
-'   8. Leave workbook OPEN for review.
+'   8. Save workbook and leave it OPEN for review.
 '
-'   The reviewed workbooks are NOT automatically saved.
+'   The reviewed workbooks are ARE saved and left open for review
 '===============================================================================
 
 
@@ -43,9 +43,12 @@ Public Sub ReviewAutoCloseFiles()
     Dim reviewedWorkbookCount As Long
     Dim negativeReserveCount As Long
     Dim workbookNegativeCount As Long
+    Dim savedCount As Long
 
     Dim skippedFiles As String
     Dim errorFiles As String
+    Dim saveErrors As String
+    Dim saveErrorText As String
 
     Dim savedScreenUpdating As Boolean
     Dim savedDisplayAlerts As Boolean
@@ -243,17 +246,30 @@ UpdateFacilityName reviewWorkbook
                 reviewedWorkbookCount + 1
 
 
+'12.8.26 - VL - AutoSave of Files per request from JHodges
 FinishCurrentWorkbook:
 
             '-------------------------------------------------------------------
             ' Return the workbook to Executive Summary.
             '
             ' PrepareWorkbookForReview will live in m_Format.
-            '
-            ' The workbook remains OPEN and is NOT automatically saved.
             '-------------------------------------------------------------------
 
             PrepareWorkbookForReview reviewWorkbook
+
+
+            '-------------------------------------------------------------------
+            ' Save the reviewed workbook but leave it OPEN for review.
+            '
+            ' Saved AFTER Executive Summary is activated so the file
+            ' reopens on that sheet later.
+            '-------------------------------------------------------------------
+
+            If SaveReviewedWorkbook(reviewWorkbook, saveErrorText) Then
+                savedCount = savedCount + 1
+            Else
+                errorFiles = AddFileToMessage(errorFiles, saveErrorText)
+            End If
 
 
             'Restore normal error handling before processing
